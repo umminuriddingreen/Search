@@ -3,154 +3,82 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Nexus — Local + Web Agent Search Platform</title>
+  <title>search — Centralized Local + Web Retrieval</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div class="app-shell">
-    <!-- Top Bar: Unified Command + Instant Search + Mode Switcher -->
+  <div class="shell">
     <header class="topbar">
       <div class="brand">
-        <span class="brand-dot"></span>
-        <h1>Nexus<span>Search</span></h1>
-        <span id="latencyBadge" class="pill pill-muted">Ready</span>
+        <span class="dot"></span>
+        <h1>search</h1>
+        <span id="latencyBadge" class="pill pill-muted">Idle</span>
       </div>
 
-      <div class="omnibox-wrap">
-        <div class="mode-pills" id="modePills">
-          <button class="mode-btn active" data-mode="auto" title="Local + Web + Agent">Auto</button>
-          <button class="mode-btn" data-mode="local" title="Local FTS5 + rg + HII Memory">Local</button>
-          <button class="mode-btn" data-mode="web" title="SearXNG + Agent-Reach + Web">Web</button>
-          <button class="mode-btn" data-mode="browser" title="Live Playwright Manipulation">Browser</button>
+      <div class="searchbox">
+        <div class="scope-pills" id="scopePills">
+          <button class="scope-btn active" data-scope="all">All</button>
+          <button class="scope-btn" data-scope="local">Local</button>
+          <button class="scope-btn" data-scope="web">Web</button>
+          <button class="scope-btn" data-scope="knowledge">Knowledge</button>
         </div>
-        <input
-          id="omnibox"
-          type="text"
-          autocomplete="off"
-          spellcheck="false"
-          placeholder="Search local files, media, web, or paste URL to drive browser… (Ctrl+K)"
-        />
-        <button id="stopBtn" class="btn-danger hidden" title="Interrupt agent immediately (Esc)">Stop</button>
-        <button id="runAgentBtn" class="btn-primary" title="Run streaming agent (Enter)">Ask Agent</button>
+        <input id="queryInput" type="text" autocomplete="off" spellcheck="false" placeholder="Search files, code, media, knowledge, web… (Ctrl+K)" />
+        <button id="cancelBtn" class="btn-danger hidden" title="Cancel active search (Esc)">Stop</button>
+        <button id="searchBtn" class="btn-primary">Search</button>
       </div>
 
-      <div class="topbar-actions">
-        <button id="reindexBtn" class="btn-ghost" title="Re-index local roots">Index</button>
-        <button id="settingsBtn" class="btn-ghost" title="Local infrastructure & LLM settings">Infra</button>
+      <div class="top-actions">
+        <button id="indexBtn" class="btn-ghost" title="Re-index local roots">Index</button>
+        <button id="providersBtn" class="btn-ghost" title="Providers, roots, and cache">Providers</button>
       </div>
     </header>
 
-    <!-- Filter Strip -->
     <div class="subbar">
-      <div class="filter-strip" id="mediaFilters">
-        <button class="chip active" data-media="all">All</button>
+      <div class="chips" id="mediaChips">
+        <button class="chip active" data-media="all">All Types</button>
         <button class="chip" data-media="image">Images</button>
         <button class="chip" data-media="video">Video</button>
         <button class="chip" data-media="audio">Audio</button>
         <button class="chip" data-media="pdf">PDF</button>
         <button class="chip" data-media="code">Code</button>
         <button class="chip" data-media="markdown">Markdown</button>
-        <button class="chip" data-media="memory">HII Memory</button>
+        <button class="chip" data-media="memory">Memory</button>
       </div>
-      <div class="infra-strip" id="infraStrip">
-        <span class="status-pill">Detecting local infra…</span>
-      </div>
+      <div class="timing-bar" id="timingBar"></div>
     </div>
 
-    <!-- Main Dual-Lane Split Workspace -->
-    <main class="workspace">
-      <!-- Left Column: Streaming Agent + Instant Search Results -->
-      <section class="pane pane-left">
-        <!-- Agent Streaming Card -->
-        <div id="agentCard" class="agent-card">
-          <div class="agent-header">
-            <div class="agent-title">
-              <span id="agentPulse" class="pulse idle"></span>
-              <strong>Agent Inference</strong>
-              <span id="agentModelBadge" class="pill pill-muted">Standby</span>
-            </div>
-            <div id="toolTraceBar" class="trace-bar"></div>
-          </div>
-          <div id="agentOutput" class="agent-output">
-            <div class="empty-hint">
-              Type to get <strong>instant local results</strong> (&lt;50ms) without waiting. Press <strong>Enter</strong> to run the streaming agent across local files, HII memory, web search, and live browser manipulation. Press <strong>Esc</strong> anytime to barge-in.
-            </div>
-          </div>
-          <div id="agentMediaStrip" class="media-strip hidden"></div>
-        </div>
-
-        <!-- Instant Retrieval Results -->
-        <div class="results-header">
-          <div class="tabs-inline">
-            <button class="tab-btn active" data-result-tab="local">Local Hits <span id="localCount" class="count">0</span></button>
-            <button class="tab-btn" data-result-tab="web">Web Hits <span id="webCount" class="count">0</span></button>
-          </div>
-          <div class="web-channel-wrap hidden" id="webChannelWrap">
-            <select id="webChannelSelect" title="Web search channel">
-              <option value="auto">Auto (SearXNG / Web)</option>
-              <option value="github">Agent-Reach: GitHub</option>
-              <option value="youtube">Agent-Reach: YouTube</option>
-              <option value="reddit">Agent-Reach: Reddit</option>
-              <option value="bilibili">Agent-Reach: Bilibili</option>
-            </select>
-            <button id="webSearchNowBtn" class="btn-small">Search Web</button>
-          </div>
+    <main class="main">
+      <!-- Left: Streaming Normalized Results -->
+      <section class="results-pane">
+        <div class="results-meta">
+          <span id="resultSummary">Type to search local + web providers in parallel.</span>
+          <select id="webChannel" title="Web channel">
+            <option value="auto">Web: Auto (SearXNG / Fallback)</option>
+            <option value="github">Agent-Reach: GitHub</option>
+            <option value="youtube">Agent-Reach: YouTube</option>
+            <option value="reddit">Agent-Reach: Reddit</option>
+            <option value="bilibili">Agent-Reach: Bilibili</option>
+          </select>
         </div>
         <div id="resultsList" class="results-list"></div>
       </section>
 
-      <!-- Right Column: Interactive Browser Manipulation + Rich Media Gallery + File Preview -->
-      <section class="pane pane-right">
-        <div class="stage-tabs">
-          <button class="stage-tab active" data-stage="browser">Live Browser</button>
-          <button class="stage-tab" data-stage="gallery">Media Gallery</button>
-          <button class="stage-tab" data-stage="preview">Inspector</button>
+      <!-- Right: Inspector / Rich Media Gallery / Optional Browser Extractor -->
+      <section class="inspector-pane">
+        <div class="panel-tabs">
+          <button class="panel-tab active" data-panel="preview">Inspector</button>
+          <button class="panel-tab" data-panel="gallery">Media Gallery</button>
+          <button class="panel-tab" data-panel="browser">Browser (Optional)</button>
         </div>
 
-        <!-- Stage 1: Deterministic Live Browser Manipulation -->
-        <div id="stageBrowser" class="stage-panel active">
-          <div class="browser-toolbar">
-            <button id="brBackBtn" class="btn-icon" title="Back">←</button>
-            <button id="brReloadBtn" class="btn-icon" title="Refresh snapshot">↻</button>
-            <input id="brUrlInput" type="text" placeholder="https://example.com" />
-            <button id="brGoBtn" class="btn-small">Go</button>
-            <label class="toggle-label" title="Show ArcMod element handles">
-              <input id="showBoxesToggle" type="checkbox" checked />
-              <span>Handles</span>
-            </label>
-          </div>
-
-          <div class="browser-quick-actions">
-            <button id="brScrollUpBtn" class="btn-small">↑ Scroll</button>
-            <button id="brScrollDownBtn" class="btn-small">↓ Scroll</button>
-            <input id="brTypeInput" type="text" placeholder="Type into focused element or selected handle…" />
-            <button id="brTypeBtn" class="btn-small">Send + Enter</button>
-            <span id="brSnapBadge" class="pill pill-muted">No active page</span>
-          </div>
-
-          <div class="browser-canvas-wrap" id="browserCanvasWrap">
-            <div id="browserPlaceholder" class="browser-placeholder">
-              Enter a URL above or ask the agent to open a page.<br/>
-              Click directly on the live viewport or click any deterministic handle (<code>p1.s1.e4</code>) below.
-            </div>
-            <div id="viewportStage" class="viewport-stage hidden">
-              <img id="browserScreenshot" alt="Live browser viewport" />
-              <div id="handleOverlay" class="handle-overlay"></div>
-            </div>
-          </div>
-
-          <div class="handles-drawer">
-            <div class="handles-drawer-head">
-              <span>Interactive Handles (<span id="handleCount">0</span>)</span>
-              <input id="handleFilter" type="text" placeholder="Filter handles…" />
-            </div>
-            <div id="handlesList" class="handles-list"></div>
+        <div id="panelPreview" class="panel active">
+          <div id="previewBody" class="preview-body">
+            <div class="hint">Select any result to inspect content, provenance, or play rich media.</div>
           </div>
         </div>
 
-        <!-- Stage 2: Rich Media Gallery -->
-        <div id="stageGallery" class="stage-panel">
-          <div class="gallery-toolbar">
+        <div id="panelGallery" class="panel">
+          <div class="toolbar">
             <input id="gallerySearch" type="text" placeholder="Filter local images, videos, audio, PDFs…" />
             <select id="galleryKind">
               <option value="all">All Media</option>
@@ -159,60 +87,63 @@
               <option value="audio">Audio</option>
               <option value="pdf">PDF</option>
             </select>
-            <button id="galleryRefreshBtn" class="btn-small">Refresh</button>
+            <button id="galleryRefresh" class="btn-small">Refresh</button>
           </div>
           <div id="galleryGrid" class="gallery-grid"></div>
         </div>
 
-        <!-- Stage 3: File / Rich Media Inspector -->
-        <div id="stagePreview" class="stage-panel">
-          <div id="previewContainer" class="preview-container">
-            <div class="empty-hint">Click any search result or media item to inspect it here instantly.</div>
+        <div id="panelBrowser" class="panel">
+          <div class="toolbar">
+            <button id="brBack" class="btn-icon" title="Back">←</button>
+            <button id="brReload" class="btn-icon" title="Refresh snapshot">↻</button>
+            <input id="brUrl" type="text" placeholder="https://example.com" />
+            <button id="brGo" class="btn-small">Open</button>
+            <label class="toggle"><input id="brBoxes" type="checkbox" checked /> Handles</label>
+          </div>
+          <div class="browser-stage" id="brStage">
+            <div id="brEmpty" class="hint">Open any URL or click <strong>Extract</strong> on a web result to inspect DOM handles and media.</div>
+            <div id="brViewport" class="viewport hidden">
+              <img id="brImg" alt="Page snapshot" />
+              <div id="brOverlay" class="overlay"></div>
+            </div>
+          </div>
+          <div class="handles-bar">
+            <span id="brMeta" class="pill pill-muted">No active page</span>
+            <div id="brHandles" class="handles-list"></div>
           </div>
         </div>
       </section>
     </main>
   </div>
 
-  <!-- Rich Media Lightbox Modal -->
+  <!-- Rich Media Lightbox -->
   <div id="lightbox" class="modal hidden">
-    <div class="modal-backdrop" id="lightboxBackdrop"></div>
-    <div class="lightbox-card">
-      <div class="lightbox-head">
-        <span id="lightboxTitle">Media Preview</span>
-        <button id="lightboxClose" class="btn-ghost">✕</button>
+    <div class="backdrop" id="lbBack"></div>
+    <div class="modal-card">
+      <div class="modal-head">
+        <span id="lbTitle">Media</span>
+        <button id="lbClose" class="btn-ghost">✕</button>
       </div>
-      <div id="lightboxBody" class="lightbox-body"></div>
+      <div id="lbBody" class="modal-body"></div>
     </div>
   </div>
 
-  <!-- Infrastructure & LLM Settings Modal -->
-  <div id="settingsModal" class="modal hidden">
-    <div class="modal-backdrop" id="settingsBackdrop"></div>
-    <div class="settings-card">
-      <div class="lightbox-head">
-        <strong>Local Infrastructure &amp; Inference Settings</strong>
-        <button id="settingsClose" class="btn-ghost">✕</button>
+  <!-- Providers & Roots Modal -->
+  <div id="providersModal" class="modal hidden">
+    <div class="backdrop" id="provBack"></div>
+    <div class="modal-card modal-sm">
+      <div class="modal-head">
+        <strong>Providers, Index &amp; Cache</strong>
+        <button id="provClose" class="btn-ghost">✕</button>
       </div>
-      <div class="settings-body">
-        <div id="infraDetails" class="infra-details"></div>
-
-        <label class="field-label">Add Local Search Root Folder</label>
-        <div class="field-row">
-          <input id="newRootInput" type="text" placeholder="C:\Users\ummin\Documents" />
+      <div class="modal-body col">
+        <pre id="providersJson" class="json-box"></pre>
+        <div class="row">
+          <input id="newRootInput" type="text" placeholder="Add local root path (e.g. C:\Users\ummin\Documents)" />
           <button id="addRootBtn" class="btn-primary">Add &amp; Index</button>
         </div>
-
-        <hr class="sep" />
-
-        <label class="field-label">Custom OpenAI-Compatible / Ollama LLM Endpoint (Optional)</label>
-        <input id="llmBaseUrlInput" type="text" placeholder="http://127.0.0.1:11434/v1 or http://127.0.0.1:1234/v1" />
-        <label class="field-label">Model Name</label>
-        <input id="llmModelInput" type="text" placeholder="gemma4:12b-it-q4_K_M" />
-        <label class="field-label">API Key (if required)</label>
-        <input id="llmApiKeyInput" type="password" placeholder="Optional" />
-        <div class="field-row" style="margin-top: 0.75rem; justify-content: flex-end;">
-          <button id="saveSettingsBtn" class="btn-primary">Save Settings</button>
+        <div class="row" style="justify-content:flex-end;">
+          <button id="clearCacheBtn" class="btn-ghost">Clear Query Cache</button>
         </div>
       </div>
     </div>

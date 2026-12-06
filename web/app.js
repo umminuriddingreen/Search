@@ -1,642 +1,395 @@
-/* Nexus Agent Search Platform — Dual-Lane Low-Latency Client
- * - Human Fast Lane: 60ms debounced local search, instant media preview, direct browser clicks
- * - Agent Streaming Lane: persistent WebSocket with live tool telemetry + instant Esc barge-in
- */
+/* Lightweight streaming client for centralized `search` infrastructure. */
 
 const state = {
-  mode: 'auto',
-  mediaFilter: 'all',
-  resultTab: 'local',
-  localItems: [],
-  webItems: [],
-  activePageId: null,
-  activeSnapshot: null,
-  selectedHandle: null,
-  agentRunning: false,
-  agentBuffer: '',
+  scope: 'all',
+  media: 'all',
   ws: null,
-  searchTimer: null,
-  sessionId: 'ui-' + Math.random().toString(36).slice(2, 8),
+  reqId: 0,
+  results: [],
+  activePageId: null,
+  snapshot: null,
+  timer: null,
 };
 
 const $ = (id) => document.getElementById(id);
 
-function escapeHtml(s) {
+function esc(s) {
   const d = document.createElement('div');
   d.textContent = s == null ? '' : String(s);
   return d.innerHTML;
 }
 
-function renderMarkdownLite(md) {
-  let html = escapeHtml(md);
-  html = html.replace(/^### (.+)$/gm, '<h3>$1</h3>');
-  html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-  html = html.replace(/\*(.+?)\*/g, '<em>$1</em>');
-  html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
-  html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
-  return html;
-}
-
-// ── WebSocket Agent Streaming Lane ───────────────────────────────────────────
-
 function connectWS() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const ws = new WebSocket(`${proto}//${location.host}/ws/agent`);
+  const ws = new WebSocket(`${proto}//${location.host}/v1/ws/search`);
   state.ws = ws;
-
-  ws.onmessage = (ev) => {
-    const msg = JSON.parse(ev.data);
-    handleAgentEvent(msg);
-  };
-  ws.onclose = () => {
-    setTimeout(connectWS, 1200);
-  };
+  ws.onmessage = (ev) => onStreamEvent(JSON.parse(ev.data));
+  ws.onclose = () => setTimeout(connectWS, 1000);
 }
 
-function setAgentRunning(running) {
-  state.agentRunning = running;
-  $('stopBtn').classList.toggle('hidden', !running);
-  $('agentPulse').className = running ? 'pulse live' : 'pulse idle';
-}
-
-function cancelAgent() {
-  if (state.ws && state.ws.readyState === WebSocket.OPEN) {
-    state.ws.send(JSON.stringify({ action: 'cancel', session_id: state.sessionId }));
-  }
-  setAgentRunning(false);
-}
-
-function runAgent(promptText) {
-  const prompt = (promptText ?? $('omnibox').value).trim();
-  if (!prompt) return;
-
-  if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
-    $('agentOutput').textContent = 'Reconnecting to agent stream…';
+function runSearch(qText) {
+  const query = (qText ?? $('queryInput').value).trim();
+  if (!query) {
+    state.results = [];
+    $('resultsList').innerHTML = '';
+    $('timingBar').innerHTML = '';
+    $('resultSummary').textContent = 'Type to search local + web providers in parallel.';
     return;
   }
+  state.reqId += 1;
+  const id = String(state.reqId);
+  state.results = [];
+  $('timingBar').innerHTML = '';
+  $('cancelBtn').classList.remove('hidden');
+  $('latencyBadge').textContent = 'Searching…';
 
-  state.agentBuffer = '';
-  $('agentOutput').innerHTML = '';
-  $('toolTraceBar').innerHTML = '';
-  $('agentMediaStrip').innerHTML = '';
-  $('agentMediaStrip').classList.add('hidden');
-  setAgentRunning(true);
-
-  state.ws.send(JSON.stringify({
-    action: 'run',
-    session_id: state.sessionId,
-    prompt,
-    mode: state.mode,
-    active_page_id: state.activePageId,
-    llm_base_url: localStorage.getItem('nexus_llm_base_url') || '',
-    llm_model: localStorage.getItem('nexus_llm_model') || '',
-    llm_api_key: localStorage.getItem('nexus_llm_api_key') || '',
-  }));
+  if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+    state.ws.send(JSON.stringify({
+      action: 'search',
+      id,
+      query,
+      scope: state.scope,
+      media_type: state.media,
+      channel: $('webChannel').value,
+      limit: 30,
+    }));
+  } else {
+    // REST fallback if WS is reconnecting
+    fetch(`/v1/search?q=${encodeURIComponent(query)}&scope=${state.scope}&media=${state.media}&channel=${$('webChannel').value}`)
+      .then((r) => r.json())
+      .then((data) => onStreamEvent({ id, type: 'done', ...data }));
+  }
 }
 
-function handleAgentEvent(ev) {
-  if (ev.type === 'agent_start') {
-    setAgentRunning(true);
-  } else if (ev.type === 'tool_start') {
+function cancelSearch() {
+  if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+    state.ws.send(JSON.stringify({ action: 'cancel' }));
+  }
+  $('cancelBtn').classList.add('hidden');
+  $('latencyBadge').textContent = 'Cancelled';
+}
+
+function onStreamEvent(ev) {
+  if (ev.id && ev.id !== String(state.reqId)) return;
+
+  if (ev.type === 'provider_batch') {
+    const pill = document.createElement('span');
+    pill.className = 'pill pill-ok';
+    pill.textContent = `${ev.provider} · ${ev.elapsed_ms}ms (${ev.count})`;
+    $('timingBar').appendChild(pill);
+    if (ev.results && ev.results.length) {
+      state.results = state.results.concat(ev.results);
+      renderResults(state.results);
+    }
+  } else if (ev.type === 'cache_hit') {
     const pill = document.createElement('span');
     pill.className = 'pill pill-accent';
-    pill.id = `trace-${ev.tool}`;
-    pill.textContent = `${ev.tool}…`;
-    $('toolTraceBar').appendChild(pill);
-  } else if (ev.type === 'tool_result') {
-    const pill = $(`trace-${ev.tool}`);
-    if (pill) {
-      pill.className = 'pill pill-ok';
-      pill.textContent = `${ev.tool} · ${ev.elapsed_ms}ms`;
-    }
-    if (ev.tool === 'local_search' && ev.items) {
-      state.localItems = ev.items;
-      $('localCount').textContent = ev.count ?? ev.items.length;
-      if (state.resultTab === 'local') renderResults();
-    }
-    if (ev.tool === 'web_search' && ev.items) {
-      state.webItems = ev.items;
-      $('webCount').textContent = ev.count ?? ev.items.length;
-      if (state.resultTab === 'web' || state.localItems.length === 0) {
-        switchResultTab('web');
-      }
-    }
-    if (ev.snapshot) {
-      renderBrowserSnapshot(ev.snapshot);
-      switchStage('browser');
-    }
-  } else if (ev.type === 'tool_error') {
-    const pill = $(`trace-${ev.tool}`);
-    if (pill) {
-      pill.className = 'pill pill-muted';
-      pill.textContent = `${ev.tool} ⚠`;
-    }
-  } else if (ev.type === 'inference_start') {
-    $('agentModelBadge').textContent = `${ev.model}`;
-  } else if (ev.type === 'token') {
-    state.agentBuffer += ev.text;
-    $('agentOutput').innerHTML = renderMarkdownLite(state.agentBuffer);
-    $('agentOutput').scrollTop = $('agentOutput').scrollHeight;
+    pill.textContent = `cache hit · ${ev.elapsed_ms}ms`;
+    $('timingBar').appendChild(pill);
   } else if (ev.type === 'done') {
-    setAgentRunning(false);
-    $('latencyBadge').textContent = `Agent ${ev.elapsed_ms}ms`;
-    if (ev.media && ev.media.length) {
-      const strip = $('agentMediaStrip');
-      strip.innerHTML = '';
-      ev.media.forEach((m) => {
-        if (m.kind === 'image') {
-          const img = document.createElement('img');
-          img.src = m.thumbnail_url || m.url;
-          img.title = m.title || '';
-          img.onclick = () => openLightbox(m);
-          strip.appendChild(img);
-        }
-      });
-      if (strip.children.length) strip.classList.remove('hidden');
-    }
+    $('cancelBtn').classList.add('hidden');
+    state.results = ev.results || [];
+    renderResults(state.results);
+    $('latencyBadge').textContent = `${ev.elapsed_ms}ms${ev.cached ? ' (cached)' : ''}`;
+    $('resultSummary').textContent = `${ev.total} results · ${(ev.providers_used || []).join(', ') || 'none'}`;
   } else if (ev.type === 'cancelled') {
-    setAgentRunning(false);
-    $('agentOutput').innerHTML += '\n<em>[Interrupted]</em>';
+    $('cancelBtn').classList.add('hidden');
   }
 }
 
-// ── Human Fast Lane: Instant Local & Web Search ──────────────────────────────
-
-async function runInstantLocalSearch(query) {
-  const q = query.trim();
-  if (!q) {
-    state.localItems = [];
-    $('localCount').textContent = '0';
-    if (state.resultTab === 'local') renderResults();
-    return;
-  }
-  const url = `/api/search/local?q=${encodeURIComponent(q)}&media=${encodeURIComponent(state.mediaFilter)}&limit=24`;
-  const res = await fetch(url);
-  if (!res.ok) return;
-  const data = await res.json();
-  state.localItems = data.items || [];
-  $('localCount').textContent = data.total ?? state.localItems.length;
-  $('latencyBadge').textContent = `Local ${data.elapsed_ms}ms`;
-  if (state.resultTab === 'local') renderResults();
-}
-
-async function runWebSearch(query) {
-  const q = (query ?? $('omnibox').value).trim();
-  if (!q) return;
-  const channel = $('webChannelSelect').value;
-  $('latencyBadge').textContent = 'Web searching…';
-  const res = await fetch(`/api/search/web?q=${encodeURIComponent(q)}&channel=${encodeURIComponent(channel)}&limit=14`);
-  if (!res.ok) return;
-  const data = await res.json();
-  state.webItems = data.items || [];
-  $('webCount').textContent = data.total ?? state.webItems.length;
-  $('latencyBadge').textContent = `Web ${data.elapsed_ms}ms`;
-  switchResultTab('web');
-}
-
-function switchResultTab(tab) {
-  state.resultTab = tab;
-  document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.resultTab === tab));
-  $('webChannelWrap').classList.toggle('hidden', tab !== 'web');
-  renderResults();
-}
-
-function renderResults() {
-  const items = state.resultTab === 'local' ? state.localItems : state.webItems;
+function renderResults(items) {
   const list = $('resultsList');
   if (!items.length) {
-    list.innerHTML = `<div class="empty-hint" style="padding:12px;">No ${state.resultTab} results yet. Type in the search bar above.</div>`;
+    list.innerHTML = '<div class="hint">No results found.</div>';
     return;
   }
   list.innerHTML = '';
-  for (const item of items) {
+  for (const r of items) {
     const card = document.createElement('div');
-    card.className = 'result-card';
-
-    const firstMedia = (item.media || [])[0];
-    if (firstMedia && (firstMedia.thumbnail_url || firstMedia.kind === 'image')) {
+    card.className = 'card';
+    const m = (r.media || [])[0];
+    if (m && (m.thumbnail_url || m.kind === 'image')) {
       const img = document.createElement('img');
-      img.className = 'result-thumb';
+      img.className = 'thumb';
       img.loading = 'lazy';
-      img.src = firstMedia.thumbnail_url || firstMedia.url;
-      img.onclick = (e) => { e.stopPropagation(); openLightbox(firstMedia); };
+      img.src = m.thumbnail_url || m.url;
+      img.onclick = (e) => { e.stopPropagation(); openLightbox(m); };
       card.appendChild(img);
     }
 
     const body = document.createElement('div');
-    body.className = 'result-body';
+    body.className = 'card-body';
     body.innerHTML = `
-      <div class="result-top">
-        <span class="pill pill-muted">${escapeHtml(item.media_type)}</span>
-        <span class="result-title">${escapeHtml(item.title)}</span>
+      <div class="card-top">
+        <span class="pill pill-accent">${esc(r.provider)}</span>
+        <span class="pill pill-muted">${esc(r.media_type)}</span>
+        <span class="card-title">${esc(r.title)}</span>
       </div>
-      <div class="result-meta">${escapeHtml(item.source)} · ${escapeHtml(item.path || item.url || '')}</div>
-      <div class="result-snip">${escapeHtml(item.snippet || '')}</div>
+      <div class="card-meta">${esc(r.path || r.url || '')}</div>
+      <div class="card-snip">${esc(r.snippet || '')}</div>
     `;
     card.appendChild(body);
 
-    const actions = document.createElement('div');
-    actions.className = 'result-actions';
-    if (item.url) {
-      const openBtn = document.createElement('button');
-      openBtn.className = 'btn-small';
-      openBtn.textContent = 'Drive';
-      openBtn.title = 'Open in Live Browser';
-      openBtn.onclick = (e) => { e.stopPropagation(); openInBrowser(item.url); };
-      actions.appendChild(openBtn);
+    if (r.url) {
+      const btn = document.createElement('button');
+      btn.className = 'btn-small';
+      btn.textContent = 'Extract';
+      btn.onclick = (e) => { e.stopPropagation(); openInBrowser(r.url); };
+      card.appendChild(btn);
     }
-    card.appendChild(actions);
 
     card.onclick = () => {
-      if (item.path) {
-        inspectLocalFile(item);
-      } else if (item.url) {
-        openInBrowser(item.url);
-      }
+      if (r.path) inspectFile(r);
+      else if (r.url) openInBrowser(r.url);
     };
     list.appendChild(card);
   }
 }
 
-// ── File & Rich Media Inspector + Lightbox ───────────────────────────────────
-
-async function inspectLocalFile(item) {
-  switchStage('preview');
-  const box = $('previewContainer');
-  box.innerHTML = '<div class="empty-hint">Loading preview…</div>';
-  const res = await fetch(`/api/file/preview?path=${encodeURIComponent(item.path)}`);
-  const data = await res.json();
-  if (!data.ok) {
-    box.innerHTML = `<div class="empty-hint">${escapeHtml(data.error || 'Could not load file')}</div>`;
+async function inspectFile(item) {
+  switchPanel('preview');
+  const box = $('previewBody');
+  box.innerHTML = '<div class="hint">Loading…</div>';
+  const res = await fetch(`/v1/file/preview?path=${encodeURIComponent(item.path)}`);
+  const d = await res.json();
+  if (!d.ok) {
+    box.innerHTML = `<div class="hint">${esc(d.error || 'Preview unavailable')}</div>`;
     return;
   }
-
   let mediaHtml = '';
-  const m = (data.media || [])[0];
-  if (data.media_type === 'image' && m) {
-    mediaHtml = `<img class="preview-media-player" src="${m.url}" style="object-fit:contain;cursor:zoom-in;" onclick="window._openUrlLightbox('${m.url}','image','${escapeHtml(data.title)}')" />`;
-  } else if (data.media_type === 'video' && m) {
-    mediaHtml = `<video class="preview-media-player" controls autoplay src="${m.url}"></video>`;
-  } else if (data.media_type === 'audio' && m) {
-    mediaHtml = `<audio style="width:100%;margin-top:12px;" controls src="${m.url}"></audio>`;
-  } else if (data.media_type === 'pdf' && m) {
-    mediaHtml = `<iframe class="preview-media-player" style="height:480px;border:none;" src="${m.url}"></iframe>`;
-  }
+  const m = (d.media || [])[0];
+  if (d.media_type === 'image' && m) mediaHtml = `<img class="media-el" style="object-fit:contain;cursor:zoom-in;" src="${m.url}" onclick="window._lb('${m.url}','image','${esc(d.title)}')" />`;
+  else if (d.media_type === 'video' && m) mediaHtml = `<video class="media-el" controls src="${m.url}"></video>`;
+  else if (d.media_type === 'audio' && m) mediaHtml = `<audio style="width:100%;margin-top:10px;" controls src="${m.url}"></audio>`;
+  else if (d.media_type === 'pdf' && m) mediaHtml = `<iframe class="media-el" style="height:460px;border:none;" src="${m.url}"></iframe>`;
 
   box.innerHTML = `
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-      <div>
-        <strong>${escapeHtml(data.title)}</strong>
-        <div class="result-meta">${escapeHtml(data.path)}</div>
-      </div>
-      <span class="pill pill-accent">${escapeHtml(data.media_type)}</span>
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <div><strong>${esc(d.title)}</strong><div class="card-meta">${esc(d.path)}</div></div>
+      <span class="pill pill-accent">${esc(d.media_type)}</span>
     </div>
     ${mediaHtml}
-    ${data.content ? `<pre class="preview-code">${escapeHtml(data.content)}</pre>` : ''}
+    ${d.content ? `<pre class="code-box">${esc(d.content)}</pre>` : ''}
   `;
 }
 
-window._openUrlLightbox = (url, kind, title) => openLightbox({ url, kind, title });
+window._lb = (url, kind, title) => openLightbox({ url, kind, title });
 
-function openLightbox(media) {
-  $('lightboxTitle').textContent = media.title || media.url;
-  const body = $('lightboxBody');
-  if (media.kind === 'video') {
-    body.innerHTML = `<video controls autoplay src="${media.url}"></video>`;
-  } else if (media.kind === 'audio') {
-    body.innerHTML = `<audio controls autoplay style="width:100%;" src="${media.url}"></audio>`;
-  } else if (media.kind === 'pdf') {
-    body.innerHTML = `<iframe src="${media.url}"></iframe>`;
-  } else {
-    body.innerHTML = `<img src="${media.url}" alt="${escapeHtml(media.title || '')}" />`;
-  }
+function openLightbox(m) {
+  $('lbTitle').textContent = m.title || m.url;
+  const b = $('lbBody');
+  if (m.kind === 'video') b.innerHTML = `<video controls autoplay src="${m.url}"></video>`;
+  else if (m.kind === 'audio') b.innerHTML = `<audio controls autoplay style="width:100%;" src="${m.url}"></audio>`;
+  else if (m.kind === 'pdf') b.innerHTML = `<iframe src="${m.url}"></iframe>`;
+  else b.innerHTML = `<img src="${m.url}" />`;
   $('lightbox').classList.remove('hidden');
 }
 
 function closeLightbox() {
   $('lightbox').classList.add('hidden');
-  $('lightboxBody').innerHTML = '';
+  $('lbBody').innerHTML = '';
 }
 
-// ── Rich Media Gallery ───────────────────────────────────────────────────────
-
-async function loadMediaGallery() {
+async function loadGallery() {
   const q = $('gallerySearch').value.trim();
   const kind = $('galleryKind').value;
-  const res = await fetch(`/api/media/gallery?q=${encodeURIComponent(q)}&kind=${encodeURIComponent(kind)}&limit=60`);
-  if (!res.ok) return;
-  const data = await res.json();
+  const res = await fetch(`/v1/media/gallery?q=${encodeURIComponent(q)}&kind=${kind}&limit=60`);
+  const d = await res.json();
   const grid = $('galleryGrid');
   grid.innerHTML = '';
-  const items = data.items || [];
-  if (!items.length) {
-    grid.innerHTML = '<div class="empty-hint">No indexed rich media files match this filter yet. Click Index or add a media folder in Infra.</div>';
-    return;
-  }
-  for (const it of items) {
+  for (const it of d.results || []) {
     const m = (it.media || [])[0];
     const card = document.createElement('div');
-    card.className = 'media-card';
-    const thumbHtml = m && it.media_type === 'image'
-      ? `<img loading="lazy" src="${m.thumbnail_url || m.url}" alt="${escapeHtml(it.title)}" />`
-      : `<span class="media-badge">${escapeHtml(it.media_type.toUpperCase())}</span>`;
+    card.className = 'mcard';
     card.innerHTML = `
-      <div class="media-card-thumb">${thumbHtml}</div>
-      <div class="media-card-info" title="${escapeHtml(it.path || '')}">${escapeHtml(it.title)}</div>
+      <div class="mcard-thumb">${m && it.media_type === 'image' ? `<img loading="lazy" src="${m.thumbnail_url || m.url}" />` : `<span class="pill pill-accent">${esc(it.media_type.toUpperCase())}</span>`}</div>
+      <div class="mcard-name" title="${esc(it.path || '')}">${esc(it.title)}</div>
     `;
-    card.onclick = () => {
-      if (m) openLightbox(m);
-      else inspectLocalFile(it);
-    };
+    card.onclick = () => (m ? openLightbox(m) : inspectFile(it));
     grid.appendChild(card);
   }
 }
 
-// ── Deterministic Live Browser Manipulation ──────────────────────────────────
-
 async function openInBrowser(url) {
-  switchStage('browser');
-  $('brUrlInput').value = url;
-  $('brSnapBadge').textContent = 'Loading…';
-  const res = await fetch('/api/browser/open', {
+  switchPanel('browser');
+  $('brUrl').value = url;
+  $('brMeta').textContent = 'Loading…';
+  const res = await fetch('/v1/browser/open', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ url, page_id: state.activePageId }),
   });
-  const data = await res.json();
-  if (data.ok && data.snapshot) {
-    renderBrowserSnapshot(data.snapshot);
-  } else {
-    $('brSnapBadge').textContent = data.error?.message || 'Error';
-  }
+  const d = await res.json();
+  if (d.ok && d.snapshot) renderSnapshot(d.snapshot);
 }
 
-function renderBrowserSnapshot(snap) {
+function renderSnapshot(snap) {
   state.activePageId = snap.page_id;
-  state.activeSnapshot = snap;
-  state.selectedHandle = null;
-
-  $('brUrlInput').value = snap.url || '';
-  $('brSnapBadge').textContent = `${snap.snapshot_id} · ${snap.elapsed_ms}ms`;
-  $('handleCount').textContent = (snap.elements || []).length;
-
+  state.snapshot = snap;
+  $('brUrl').value = snap.url || '';
+  $('brMeta').textContent = `${snap.snapshot_id} · ${(snap.elements || []).length} handles · ${snap.elapsed_ms}ms`;
   if (snap.screenshot_url) {
-    $('browserPlaceholder').classList.add('hidden');
-    $('viewportStage').classList.remove('hidden');
-    $('browserScreenshot').src = snap.screenshot_url + '?t=' + Date.now();
+    $('brEmpty').classList.add('hidden');
+    $('brViewport').classList.remove('hidden');
+    $('brImg').src = snap.screenshot_url + '?t=' + Date.now();
   }
-
-  renderHandlesOverlay();
-  renderHandlesDrawer();
+  renderOverlay();
+  const list = $('brHandles');
+  list.innerHTML = '';
+  for (const el of (snap.elements || []).slice(0, 60)) {
+    const btn = document.createElement('button');
+    btn.className = 'hchip';
+    btn.title = `${el.handle} [${el.role}] ${el.name}`;
+    btn.textContent = `${el.handle.split('.').pop()} · ${el.name || el.role}`;
+    btn.onclick = () => clickHandle(el.handle);
+    list.appendChild(btn);
+  }
 }
 
-function renderHandlesOverlay() {
-  const overlay = $('handleOverlay');
-  overlay.innerHTML = '';
-  const snap = state.activeSnapshot;
-  if (!snap || !$('showBoxesToggle').checked) return;
-
+function renderOverlay() {
+  const ov = $('brOverlay');
+  ov.innerHTML = '';
+  const snap = state.snapshot;
+  if (!snap || !$('brBoxes').checked) return;
   const vw = snap.viewport?.width || 1280;
   const vh = snap.viewport?.height || 800;
-
-  for (const el of (snap.elements || []).slice(0, 60)) {
+  for (const el of (snap.elements || []).slice(0, 50)) {
     if (!el.box) continue;
-    const tag = document.createElement('div');
-    tag.className = 'box-tag';
-    tag.style.left = `${(el.box.x / vw) * 100}%`;
-    tag.style.top = `${(el.box.y / vh) * 100}%`;
-    tag.style.width = `${(el.box.width / vw) * 100}%`;
-    tag.style.height = `${(el.box.height / vh) * 100}%`;
-    tag.title = `${el.handle} [${el.role}] ${el.name}`;
-    const shortId = el.handle.split('.').pop();
-    tag.innerHTML = `<span>${escapeHtml(shortId)}</span>`;
-    tag.onclick = (e) => {
-      e.stopPropagation();
-      clickHandle(el.handle);
-    };
-    overlay.appendChild(tag);
-  }
-}
-
-function renderHandlesDrawer() {
-  const list = $('handlesList');
-  list.innerHTML = '';
-  const snap = state.activeSnapshot;
-  if (!snap) return;
-  const filt = $('handleFilter').value.trim().toLowerCase();
-
-  for (const el of snap.elements || []) {
-    if (filt && !(`${el.handle} ${el.role} ${el.name}`.toLowerCase().includes(filt))) continue;
-    const chip = document.createElement('button');
-    chip.className = 'handle-chip' + (state.selectedHandle === el.handle ? ' selected' : '');
-    chip.title = `${el.handle} [${el.role}] ${el.name}`;
-    chip.innerHTML = `<code>${escapeHtml(el.handle.split('.').pop())}</code><span>${escapeHtml(el.name || el.role)}</span>`;
-    chip.onclick = () => {
-      if (['textbox', 'searchbox', 'email', 'text', 'textarea'].includes(el.role) || el.tag === 'input' || el.tag === 'textarea') {
-        state.selectedHandle = el.handle;
-        $('brTypeInput').placeholder = `Type into ${el.handle} (${el.name})…`;
-        $('brTypeInput').focus();
-        renderHandlesDrawer();
-      } else {
-        clickHandle(el.handle);
-      }
-    };
-    list.appendChild(chip);
+    const div = document.createElement('div');
+    div.className = 'box';
+    div.style.left = `${(el.box.x / vw) * 100}%`;
+    div.style.top = `${(el.box.y / vh) * 100}%`;
+    div.style.width = `${(el.box.width / vw) * 100}%`;
+    div.style.height = `${(el.box.height / vh) * 100}%`;
+    div.innerHTML = `<span>${esc(el.handle.split('.').pop())}</span>`;
+    div.onclick = (e) => { e.stopPropagation(); clickHandle(el.handle); };
+    ov.appendChild(div);
   }
 }
 
 async function clickHandle(handle) {
-  $('brSnapBadge').textContent = `Clicking ${handle}…`;
-  const res = await fetch('/api/browser/click', {
+  const res = await fetch('/v1/browser/click', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ handle }),
   });
-  const data = await res.json();
-  if (data.ok && data.snapshot) renderBrowserSnapshot(data.snapshot);
+  const d = await res.json();
+  if (d.ok && d.snapshot) renderSnapshot(d.snapshot);
 }
 
-async function browserAction(endpoint, payload) {
-  if (!state.activePageId) return;
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  const data = await res.json();
-  if (data.ok && data.snapshot) renderBrowserSnapshot(data.snapshot);
+function switchPanel(name) {
+  document.querySelectorAll('.panel-tab').forEach((b) => b.classList.toggle('active', b.dataset.panel === name));
+  $('panelPreview').classList.toggle('active', name === 'preview');
+  $('panelGallery').classList.toggle('active', name === 'gallery');
+  $('panelBrowser').classList.toggle('active', name === 'browser');
+  if (name === 'gallery') loadGallery();
 }
 
-// ── Stage Switching & Infra Status ───────────────────────────────────────────
-
-function switchStage(stage) {
-  document.querySelectorAll('.stage-tab').forEach((b) => b.classList.toggle('active', b.dataset.stage === stage));
-  $('stageBrowser').classList.toggle('active', stage === 'browser');
-  $('stageGallery').classList.toggle('active', stage === 'gallery');
-  $('stagePreview').classList.toggle('active', stage === 'preview');
-  if (stage === 'gallery') loadMediaGallery();
+async function refreshProviders() {
+  const res = await fetch('/v1/providers');
+  const d = await res.json();
+  $('providersJson').textContent = JSON.stringify(d, null, 2);
 }
-
-async function refreshInfra() {
-  const res = await fetch('/api/infra');
-  if (!res.ok) return;
-  const data = await res.json();
-  const strip = $('infraStrip');
-  const flags = [
-    ['FTS5', `${data.local_index.indexed_files} files`, data.local_index.indexed_files > 0],
-    ['rg', 'rg', data.infra.rg],
-    ['HII', 'HII Memory', data.infra.hii_memory],
-    ['Reach', 'Agent-Reach', data.infra.agent_reach],
-    ['LLM', data.llm.model, data.llm.provider !== 'extractive_fallback'],
-  ];
-  strip.innerHTML = flags
-    .map(([, label, on]) => `<span class="status-pill ${on ? 'on' : ''}">${escapeHtml(label)}</span>`)
-    .join('');
-
-  $('agentModelBadge').textContent = data.llm.model;
-  $('infraDetails').textContent = JSON.stringify(data, null, 2);
-}
-
-// ── Event Wiring & Keyboard Shortcuts ────────────────────────────────────────
 
 document.addEventListener('DOMContentLoaded', () => {
   connectWS();
-  refreshInfra();
 
-  // Restore saved LLM settings
-  $('llmBaseUrlInput').value = localStorage.getItem('nexus_llm_base_url') || '';
-  $('llmModelInput').value = localStorage.getItem('nexus_llm_model') || '';
-  $('llmApiKeyInput').value = localStorage.getItem('nexus_llm_api_key') || '';
+  $('scopePills').onclick = (e) => {
+    const b = e.target.closest('.scope-btn');
+    if (!b) return;
+    state.scope = b.dataset.scope;
+    document.querySelectorAll('.scope-btn').forEach((x) => x.classList.toggle('active', x === b));
+    runSearch();
+  };
 
-  // Mode pills
-  $('modePills').addEventListener('click', (e) => {
-    const btn = e.target.closest('.mode-btn');
-    if (!btn) return;
-    state.mode = btn.dataset.mode;
-    document.querySelectorAll('.mode-btn').forEach((b) => b.classList.toggle('active', b === btn));
-  });
+  $('mediaChips').onclick = (e) => {
+    const c = e.target.closest('.chip');
+    if (!c) return;
+    state.media = c.dataset.media;
+    document.querySelectorAll('.chip').forEach((x) => x.classList.toggle('active', x === c));
+    runSearch();
+  };
 
-  // Media filter chips
-  $('mediaFilters').addEventListener('click', (e) => {
-    const chip = e.target.closest('.chip');
-    if (!chip) return;
-    state.mediaFilter = chip.dataset.media;
-    document.querySelectorAll('.chip').forEach((c) => c.classList.toggle('active', c === chip));
-    runInstantLocalSearch($('omnibox').value);
-  });
-
-  // Omnibox: instant 60ms debounced local search + Enter for Agent
-  $('omnibox').addEventListener('input', () => {
-    clearTimeout(state.searchTimer);
-    state.searchTimer = setTimeout(() => {
-      runInstantLocalSearch($('omnibox').value);
+  $('queryInput').addEventListener('input', () => {
+    clearTimeout(state.timer);
+    // Debounced fast local search as you type
+    state.timer = setTimeout(() => {
+      if (state.scope === 'local' || state.scope === 'knowledge') runSearch();
     }, 60);
   });
-  $('omnibox').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      runAgent();
-    }
+  $('queryInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') runSearch();
   });
 
-  $('runAgentBtn').onclick = () => runAgent();
-  $('stopBtn').onclick = () => cancelAgent();
+  $('searchBtn').onclick = () => runSearch();
+  $('cancelBtn').onclick = () => cancelSearch();
+  $('webChannel').onchange = () => runSearch();
 
-  // Result tabs
-  document.querySelectorAll('.tab-btn').forEach((b) => {
-    b.onclick = () => switchResultTab(b.dataset.resultTab);
-  });
-  $('webSearchNowBtn').onclick = () => runWebSearch();
-
-  // Stage tabs
-  document.querySelectorAll('.stage-tab').forEach((b) => {
-    b.onclick = () => switchStage(b.dataset.stage);
+  document.querySelectorAll('.panel-tab').forEach((b) => {
+    b.onclick = () => switchPanel(b.dataset.panel);
   });
 
-  // Browser controls
-  $('brGoBtn').onclick = () => openInBrowser($('brUrlInput').value);
-  $('brUrlInput').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') openInBrowser($('brUrlInput').value);
-  });
-  $('brBackBtn').onclick = () => state.activePageId && browserAction(`/api/browser/back/${state.activePageId}`, {});
-  $('brReloadBtn').onclick = () => state.activePageId && browserAction(`/api/browser/read/${state.activePageId}`, {});
-  $('brScrollUpBtn').onclick = () => browserAction('/api/browser/scroll', { page_id: state.activePageId, delta_y: -500 });
-  $('brScrollDownBtn').onclick = () => browserAction('/api/browser/scroll', { page_id: state.activePageId, delta_y: 500 });
-  $('showBoxesToggle').onchange = () => renderHandlesOverlay();
-  $('handleFilter').oninput = () => renderHandlesDrawer();
+  $('galleryRefresh').onclick = loadGallery;
+  $('galleryKind').onchange = loadGallery;
+  $('gallerySearch').oninput = loadGallery;
 
-  $('brTypeBtn').onclick = async () => {
-    const text = $('brTypeInput').value;
-    if (!text) return;
-    $('brTypeInput').value = '';
-    if (state.selectedHandle) {
-      await browserAction('/api/browser/type', { handle: state.selectedHandle, text, submit: true });
-    } else if (state.activePageId) {
-      await browserAction('/api/browser/type_raw', { page_id: state.activePageId, text, submit: true });
-    }
+  $('brGo').onclick = () => openInBrowser($('brUrl').value);
+  $('brUrl').addEventListener('keydown', (e) => { if (e.key === 'Enter') openInBrowser($('brUrl').value); });
+  $('brBoxes').onchange = renderOverlay;
+  $('brBack').onclick = async () => {
+    if (!state.activePageId) return;
+    const d = await (await fetch(`/v1/browser/back/${state.activePageId}`, { method: 'POST' })).json();
+    if (d.ok && d.snapshot) renderSnapshot(d.snapshot);
   };
-  $('brTypeInput').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') $('brTypeBtn').click();
-  });
-
-  // Direct human click on browser screenshot canvas
-  $('browserScreenshot').addEventListener('click', (e) => {
-    if (!state.activeSnapshot) return;
-    const rect = e.target.getBoundingClientRect();
-    const vw = state.activeSnapshot.viewport?.width || 1280;
-    const vh = state.activeSnapshot.viewport?.height || 800;
-    const x = Math.round(((e.clientX - rect.left) / rect.width) * vw);
-    const y = Math.round(((e.clientY - rect.top) / rect.height) * vh);
-    browserAction('/api/browser/click_point', { page_id: state.activePageId, x, y });
-  });
-
-  // Gallery
-  $('galleryRefreshBtn').onclick = () => loadMediaGallery();
-  $('galleryKind').onchange = () => loadMediaGallery();
-  $('gallerySearch').addEventListener('input', () => loadMediaGallery());
-
-  // Reindex & Settings
-  $('reindexBtn').onclick = async () => {
-    $('reindexBtn').textContent = 'Indexing…';
-    await fetch('/api/index', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-    $('reindexBtn').textContent = 'Index';
-    refreshInfra();
+  $('brReload').onclick = async () => {
+    if (!state.activePageId) return;
+    const d = await (await fetch(`/v1/browser/read/${state.activePageId}`, { method: 'POST' })).json();
+    if (d.ok && d.snapshot) renderSnapshot(d.snapshot);
   };
-  $('settingsBtn').onclick = () => { refreshInfra(); $('settingsModal').classList.remove('hidden'); };
-  $('settingsClose').onclick = () => $('settingsModal').classList.add('hidden');
-  $('settingsBackdrop').onclick = () => $('settingsModal').classList.add('hidden');
+  $('brImg').onclick = async (e) => {
+    if (!state.snapshot) return;
+    const r = e.target.getBoundingClientRect();
+    const x = Math.round(((e.clientX - r.left) / r.width) * (state.snapshot.viewport?.width || 1280));
+    const y = Math.round(((e.clientY - r.top) / r.height) * (state.snapshot.viewport?.height || 800));
+    const d = await (await fetch('/v1/browser/click_point', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ page_id: state.activePageId, x, y }),
+    })).json();
+    if (d.ok && d.snapshot) renderSnapshot(d.snapshot);
+  };
+
+  $('indexBtn').onclick = async () => {
+    $('indexBtn').textContent = 'Indexing…';
+    await fetch('/v1/index', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    $('indexBtn').textContent = 'Index';
+  };
+  $('providersBtn').onclick = () => { refreshProviders(); $('providersModal').classList.remove('hidden'); };
+  $('provClose').onclick = () => $('providersModal').classList.add('hidden');
+  $('provBack').onclick = () => $('providersModal').classList.add('hidden');
   $('addRootBtn').onclick = async () => {
     const root = $('newRootInput').value.trim();
     if (!root) return;
-    await fetch('/api/index', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ add_root: root }),
-    });
+    await fetch('/v1/index', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ add_root: root }) });
     $('newRootInput').value = '';
-    refreshInfra();
+    refreshProviders();
   };
-  $('saveSettingsBtn').onclick = () => {
-    localStorage.setItem('nexus_llm_base_url', $('llmBaseUrlInput').value.trim());
-    localStorage.setItem('nexus_llm_model', $('llmModelInput').value.trim());
-    localStorage.setItem('nexus_llm_api_key', $('llmApiKeyInput').value.trim());
-    $('settingsModal').classList.add('hidden');
+  $('clearCacheBtn').onclick = async () => {
+    await fetch('/v1/cache/clear', { method: 'POST' });
+    refreshProviders();
   };
 
-  // Lightbox
-  $('lightboxClose').onclick = closeLightbox;
-  $('lightboxBackdrop').onclick = closeLightbox;
+  $('lbClose').onclick = closeLightbox;
+  $('lbBack').onclick = closeLightbox;
 
-  // Global keyboard shortcuts (Ctrl+K focus, Esc barge-in / close modal)
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
-      $('omnibox').focus();
-      $('omnibox').select();
+      $('queryInput').focus();
+      $('queryInput').select();
     } else if (e.key === 'Escape') {
       if (!$('lightbox').classList.contains('hidden')) closeLightbox();
-      else if (!$('settingsModal').classList.contains('hidden')) $('settingsModal').classList.add('hidden');
-      else if (state.agentRunning) cancelAgent();
+      else if (!$('providersModal').classList.contains('hidden')) $('providersModal').classList.add('hidden');
+      else cancelSearch();
     }
   });
 });

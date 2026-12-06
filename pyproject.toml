@@ -1,7 +1,7 @@
 [project]
-name = "nexus-agent-search"
-version = "0.1.0"
-description = "Unified local information retrieval, deterministic web manipulation, rich media, and low-latency streaming agent inference platform."
+name = "search"
+version = "0.2.0"
+description = "Centralized, model-independent, agent-independent local and web search infrastructure."
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115.0",
@@ -16,5 +16,6 @@ dependencies = [
 ]
 
 [project.scripts]
-nexus-server = "nexus.server:main"
-nexus-mcp = "nexus.mcp_server:main"
+search = "search.cli:main"
+search-server = "search.api:main"
+search-mcp = "search.mcp_server:main"

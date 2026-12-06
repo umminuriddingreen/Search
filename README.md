@@ -1,61 +1,69 @@
-# Search + Nexus Agent Search Platform
+# search
 
-This repository unifies:
-1. **Nexus Agent Search Platform** (`nexus/`, `web/`, `start.ps1`) — a cross-platform, low-latency **local information retrieval**, **deterministic web manipulation**, **rich media**, and **streaming agent inference** platform.
-2. **Search** (`Sources/`, `Engine/`, `bench`, `bench-mcp`) — the small, fast, quiet WebKit browser for macOS by [Office Commun](https://officecommun.com) whose deterministic `bench-mcp` handle contract and streaming `search-ai-engine.cpp` inspired Nexus.
+Centralized, high-performance, **model-independent** and **agent-independent** search infrastructure.
+
+**Search is the product; agents and applications (HII, Codex, Claude, Pi, local models, web apps) are consumers of it.**
+
+```
+HII · Codex · Claude · Pi · Local Models · Apps
+                      │
+      REST · SSE · WebSocket · MCP · CLI · SDK
+                      │
+                   [search]
+   Query Routing · Parallel Retrieval · RRF Ranking
+        Caching · Normalization · Streaming
+                      │
+  ┌──────────┬────────┼────────┬──────────┬────────┐
+  Local FTS5  ripgrep  HII Mem  Web/Meta   Browser
+  & Media     (live)   (JSON)   SearXNG /  (Opt.)
+                                AgentReach
+```
 
 ---
 
-## Nexus Agent Search Platform
+## Core Capabilities
 
-### Learned & Integrated Local Infrastructure
+- **Centralized access, distributed retrieval**: One `SearchRouter` coordinates replaceable providers in parallel, merges results via Reciprocal Rank Fusion (RRF), deduplicates by canonical location, and streams batches progressively as each provider finishes.
+- **Model-independent & agent-independent**: Zero LLM dependency. Works identically for humans, scripts, and any agent runtime.
+- **Low latency**: WAL-mode SQLite FTS5, sub-50ms live `rg` filesystem search, TTL+LRU query caching, progressive SSE/WebSocket streaming, and instant query cancellation.
+- **Rich media**: Indexes and serves images (cached WebP thumbnails), video/audio (HTTP Range streaming), PDFs (`pypdf`), code, and markdown with structured provenance.
+- **Optional browser extraction**: Warm Playwright provider implementing deterministic snapshot-bound handles (`p1.s1.e4`), stale-handle `Refusal` errors, and password redaction (modeled after `bench-mcp`).
 
-| Local System | What Nexus Learned & Integrated |
+---
+
+## Consumer Interfaces
+
+| Interface | Entry Point |
 |---|---|
-| `bench-mcp` (Search) | Deterministic snapshot-bound handles (`p1.s1.e4`), stale-handle `Refusal(code, message, hint)` errors, accessible DOM snapshots, and password/card redaction |
-| `Engine/search-ai-engine.cpp` | Token-by-token streaming inference with instant mid-generation cancellation (`Esc` barge-in) and untrusted web prompt isolation |
-| `Agent Reach` (`~/.agent-reach`) | Unified `SearchItem` envelope + live CLI integration for GitHub, YouTube, Reddit, Bilibili, and Web channels |
-| `SearXNG` (`~/searxng`) | Local metasearch integration (`http://localhost:8888/search?format=json`) with automatic DuckDuckGo HTML fallback |
-| `HII Service` (`~/.hii/service`) | Live read integration with `~/.hii/memory/index.json` + unified FastAPI + MCP server pattern |
-| `rg` / `fd` / `SQLite FTS5` | Sub-50ms hybrid local retrieval merging WAL-mode FTS5, live ripgrep, and rich-media indexing |
-| Local LLM Runtimes | Auto-probes Ollama (`:11434`), LM Studio (`:1234`), `llama-server` (`:8080`), or custom OpenAI-compatible endpoints, with instant extractive fallback |
+| **Python SDK** | `from search import SearchClient` |
+| **CLI** | `python -m search.cli query "ripgrep" --scope local` |
+| **REST API** | `GET /v1/search`, `GET /v1/providers`, `GET /v1/media/gallery`, `POST /v1/index` |
+| **Streaming API** | `GET /v1/search/stream` (SSE) & `WS /v1/ws/search` (WebSocket with cancel) |
+| **MCP Server** | `python -m search.mcp_server` (for HII, Codex, Claude Code, Pi) |
+| **Lightweight UI** | `.\start.ps1` → `http://127.0.0.1:8765` |
 
-### Dual-Lane Zero-Lag Architecture
-
-1. **Human Fast Lane (REST + Debounced UI)**: Typing in the omnibox triggers 60ms local FTS5 + `rg` + HII search without waiting for agent inference. Clicking directly on the live browser canvas or media gallery responds immediately.
-2. **Agent Streaming Lane (`/ws/agent` WebSocket)**: Parallel local + web + browser tool execution with live latency telemetry pills, streamed Markdown output, rich-media strip, and **instant `Esc` / new-prompt barge-in cancellation**.
-
-### Quickstart (Windows / Cross-Platform)
+### Quickstart
 
 ```powershell
+# Start REST/SSE/WS server + lightweight search UI
 .\start.ps1
-```
 
-Then open **http://127.0.0.1:8765**.
+# Query from CLI
+python -m search.cli query "router" --scope local
+python -m search.cli stream "fastapi" --scope all
+python -m search.cli providers
+python -m search.cli media --kind image
 
-### MCP Server (Claude Code / Codex / HII)
-
-```powershell
-python -m nexus.mcp_server
+# Run MCP server over stdio
+python -m search.mcp_server
 ```
 
 ---
 
-## Search (macOS Browser)
+## macOS Browser (`Sources/`, `Engine/`, `bench-mcp`)
 
-A small, fast, quiet web browser for the Mac, by [Office Commun](https://officecommun.com).
-
-![Search, with its tabs down the left and a page taking the rest of the window](.github/screenshot.png)
-
-**[Download for macOS →](https://searchbrowser.app)** · macOS 14 or later · free · about 10 MB
-
-Or with [Homebrew](https://brew.sh): `brew install --cask driceroland/tap/search`
-
-- **One field.** Type an address and you go there; type words and you search.
-- **Tabs that stay out of the way.** Pin pages, Split View (`⌥⌘N`), Reading mode (`⇧⌘R`), Hide anything (`⇧⌘H`), built-in `WKContentRuleList` ad blocker, Picture-in-Picture (`⇧⌘P`), Keychain passwords, and `WKWebExtension` Chrome extension support.
-- **Building on macOS**: `swift build` or `./build.sh` (macOS 14+, Xcode 16 / Swift 6).
-- **Agent driving on macOS**: `./bench` and `./bench-mcp` over the local Unix socket.
+This repository also contains the macOS WebKit `Search` browser source (by Office Commun, MIT License) whose deterministic `bench-mcp` handle contract informed `search/providers/browser.py`. Build on macOS 14+ with `swift build` or `./build.sh`.
 
 ### License
 
-MIT — see [LICENSE](LICENSE). "Search" and the app icon are Office Commun's; please rename a fork before distributing it under another name.
+MIT — see [LICENSE](LICENSE).
