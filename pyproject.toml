@@ -1,0 +1,20 @@
+[project]
+name = "nexus-agent-search"
+version = "0.1.0"
+description = "Unified local information retrieval, deterministic web manipulation, rich media, and low-latency streaming agent inference platform."
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "pydantic>=2.9.0",
+    "httpx>=0.27.0",
+    "playwright>=1.48.0",
+    "beautifulsoup4>=4.12.0",
+    "pypdf>=5.0.0",
+    "Pillow>=10.4.0",
+    "websockets>=13.0",
+]
+
+[project.scripts]
+nexus-server = "nexus.server:main"
+nexus-mcp = "nexus.mcp_server:main"
