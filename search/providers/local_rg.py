@@ -53,69 +53,74 @@ class LocalRipgrepProvider(SearchProvider):
             query.query.strip(),
             *existing_roots,
         ]
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        results: list[SearchResult] = []
+        seen: set[str] = set()
+        warning: Optional[str] = None
+
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
             )
+            assert proc.stdout is not None
+            deadline = time.monotonic() + 2.0
             try:
-                stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=2.5)
+                while len(results) < query.limit:
+                    if cancel_event and cancel_event.is_set():
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        warning = "ripgrep reached latency budget"
+                        break
+                    raw_bytes = await asyncio.wait_for(proc.stdout.readline(), timeout=remaining)
+                    if not raw_bytes:
+                        break
+                    try:
+                        ev = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+                    except json.JSONDecodeError:
+                        continue
+                    if ev.get("type") != "match":
+                        continue
+                    d = ev.get("data", {})
+                    pstr = d.get("path", {}).get("text", "")
+                    if not pstr or pstr in seen:
+                        continue
+                    seen.add(pstr)
+                    p = Path(pstr)
+                    kind = classify_media(p)
+                    line_num = d.get("line_number")
+                    snip = (d.get("lines", {}).get("text") or "").strip()[:300]
+                    results.append(
+                        SearchResult(
+                            id=f"rg:{hashlib.md5(pstr.encode()).hexdigest()[:10]}",
+                            title=p.name,
+                            snippet=snip,
+                            media_type=kind,
+                            provider=self.name,
+                            backend="ripgrep",
+                            path=pstr,
+                            line=line_num,
+                            score=9.5,
+                            media=build_media_attachments(pstr, kind, {}),
+                            provenance=Provenance(provider=self.name, backend="ripgrep", location=pstr, retrieved_at=now_iso),
+                        )
+                    )
             except asyncio.TimeoutError:
-                proc.kill()
-                return ProviderBatch(
-                    provider=self.name,
-                    elapsed_ms=round((time.perf_counter() - t0) * 1000, 1),
-                    results=[],
-                    warning="ripgrep timed out",
-                )
+                warning = "ripgrep reached latency budget"
+            finally:
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()
         except Exception as exc:
             return ProviderBatch(provider=self.name, elapsed_ms=0.0, results=[], warning=str(exc))
-
-        if cancel_event and cancel_event.is_set():
-            return ProviderBatch(provider=self.name, elapsed_ms=0.0, results=[])
-
-        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        results: list[SearchResult] = []
-        seen: set[str] = set()
-        for raw_line in stdout.decode("utf-8", errors="replace").splitlines():
-            if len(results) >= query.limit:
-                break
-            try:
-                ev = json.loads(raw_line)
-            except json.JSONDecodeError:
-                continue
-            if ev.get("type") != "match":
-                continue
-            d = ev.get("data", {})
-            pstr = d.get("path", {}).get("text", "")
-            if not pstr or pstr in seen:
-                continue
-            seen.add(pstr)
-            p = Path(pstr)
-            kind = classify_media(p)
-            line_num = d.get("line_number")
-            snip = (d.get("lines", {}).get("text") or "").strip()[:300]
-            results.append(
-                SearchResult(
-                    id=f"rg:{hashlib.md5(pstr.encode()).hexdigest()[:10]}",
-                    title=p.name,
-                    snippet=snip,
-                    media_type=kind,
-                    provider=self.name,
-                    backend="ripgrep",
-                    path=pstr,
-                    line=line_num,
-                    score=9.5,
-                    media=build_media_attachments(pstr, kind, {}),
-                    provenance=Provenance(provider=self.name, backend="ripgrep", location=pstr, retrieved_at=now_iso),
-                )
-            )
 
         return ProviderBatch(
             provider=self.name,
             elapsed_ms=round((time.perf_counter() - t0) * 1000, 1),
             results=results,
+            warning=warning,
         )
 
     def health(self) -> ProviderHealth:
