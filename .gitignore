@@ -1,3 +1,12 @@
+# Build output — build.sh regenerates all of this.
+.build/
+build/
+.swiftpm/
+*.xcuserstate
+.DS_Store
+Thumbs.db
+
+# Python & Nexus Agent Search runtime artifacts
 __pycache__/
 *.py[cod]
 *.sqlite3
@@ -7,5 +16,9 @@ data/
 .venv/
 venv/
 .pytest_cache/
-.DS_Store
-Thumbs.db
+
+# Signing material that's tied to one Apple Developer account and should
+# never be committed, even though the scripts happily run without it.
+*.provisionprofile
+*.p12
+*.mobileprovision
