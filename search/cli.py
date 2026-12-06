@@ -138,8 +138,21 @@ def main() -> None:
     p_srv.add_argument("--port", type=int, default=8765)
 
     sub.add_parser("mcp", help="Run stdio MCP server for HII, Codex, Claude, Pi")
+    sub.add_parser("mcp-config", help="Print MCP registration snippets for HII, Codex, Claude Code, and Pi")
 
     args = parser.parse_args()
+    if args.cmd == "mcp-config":
+        py = sys.executable
+        print("# Claude Code")
+        print(f'claude mcp add search -- "{py}" -m search.mcp_server')
+        print("\n# Codex")
+        print(f'codex mcp add search -- "{py}" -m search.mcp_server')
+        print("\n# HII")
+        print(f"/mcp add search {py} -m search.mcp_server")
+        print("/mcp refresh search")
+        print("\n# Generic MCP JSON (Pi / Cursor / Antigravity)")
+        print(json.dumps({"mcpServers": {"search": {"command": py, "args": ["-m", "search.mcp_server"]}}}, indent=2))
+        return
     if args.cmd == "serve":
         uvicorn.run("search.api:app", host=args.host, port=args.port, log_level="info")
         return

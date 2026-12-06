@@ -1,3 +1,7 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "search"
 version = "0.2.0"
@@ -19,3 +23,6 @@ dependencies = [
 search = "search.cli:main"
 search-server = "search.api:main"
 search-mcp = "search.mcp_server:main"
+
+[tool.setuptools.packages.find]
+include = ["search*"]

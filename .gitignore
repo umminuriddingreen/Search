@@ -6,9 +6,10 @@ build/
 .DS_Store
 Thumbs.db
 
-# Python & Nexus Agent Search runtime artifacts
+# Python & search runtime artifacts
 __pycache__/
 *.py[cod]
+*.egg-info/
 *.sqlite3
 *.sqlite3-wal
 *.sqlite3-shm

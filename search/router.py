@@ -13,8 +13,11 @@ from .schema import ProviderBatch, ProviderHealth, SearchQuery, SearchResponse, 
 
 PROVIDER_WEIGHTS = {
     "local_rg": 1.15,
-    "local_fts": 1.10,
+    "local_fts": 1.12,
+    "local_semantic": 1.06,
+    "local_fd": 1.02,
     "hii_memory": 1.05,
+    "chatgpt_history": 1.00,
     "web": 1.00,
 }
 

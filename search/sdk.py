@@ -17,9 +17,12 @@ from .cache import QueryCache
 from .config import SearchConfig, load_config
 from .providers import (
     BrowserProvider,
+    ChatGPTHistoryProvider,
     HiiMemoryProvider,
+    LocalFileFinderProvider,
     LocalFTSProvider,
     LocalRipgrepProvider,
+    LocalSemanticProvider,
     SearchProvider,
     WebMetasearchProvider,
 )
@@ -37,13 +40,19 @@ class SearchClient:
 
         self.local_fts = LocalFTSProvider(self.config)
         self.local_rg = LocalRipgrepProvider(self.config, roots_ref=self.local_fts.roots)
+        self.local_fd = LocalFileFinderProvider(self.config, roots_ref=self.local_fts.roots)
+        self.local_semantic = LocalSemanticProvider(self.local_fts)
         self.hii_memory = HiiMemoryProvider(self.config)
+        self.chatgpt_history = ChatGPTHistoryProvider()
         self.web = WebMetasearchProvider(self.config)
         self.browser = BrowserProvider(headless=True)
 
         self.router.register(self.local_fts)
         self.router.register(self.local_rg)
+        self.router.register(self.local_fd)
+        self.router.register(self.local_semantic)
         self.router.register(self.hii_memory)
+        self.router.register(self.chatgpt_history)
         self.router.register(self.web)
 
     def register_provider(self, provider: SearchProvider) -> None:

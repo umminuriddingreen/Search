@@ -93,6 +93,25 @@ class TestSearchInfrastructure(unittest.TestCase):
                     thumb = generate_thumbnail(img_path)
                     self.assertIsNotNone(thumb)
                     self.assertTrue(thumb.exists())
+
+                    # Local semantic/fuzzy retrieval matches morphological/typo variants
+                    sem_res = await client.search("centralised retrievel rank", providers=["local_semantic"], use_cache=False)
+                    self.assertGreaterEqual(sem_res.total, 1)
+                    self.assertEqual(sem_res.results[0].provider, "local_semantic")
+
+                    # ChatGPT history provider reads synthetic conversations.json
+                    from search.providers.chatgpt_history import ChatGPTHistoryProvider
+                    import json as _json
+                    exp_file = root / "conversations.json"
+                    exp_file.write_text(
+                        _json.dumps([{"id": "c1", "title": "Distributed Search Notes", "mapping": {"n1": {"message": {"content": {"parts": ["Use RRF fusion across local providers."]}}}}}]),
+                        encoding="utf-8",
+                    )
+                    cgpt = ChatGPTHistoryProvider(export_paths=[str(exp_file)])
+                    client.register_provider(cgpt)
+                    cgpt_res = await client.search("RRF fusion", providers=["chatgpt_history"], use_cache=False)
+                    self.assertEqual(cgpt_res.total, 1)
+                    self.assertEqual(cgpt_res.results[0].title, "Distributed Search Notes")
                 finally:
                     await client.close()
 
